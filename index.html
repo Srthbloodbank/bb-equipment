@@ -526,9 +526,34 @@ var MENUS = [
   { id: 'settings', label: 'ตั้งค่า', icon: 'sliders' }
 ];
 var BOTTOM = ['equip', 'overview', 'history', 'more'];
-var DOC_TYPES = ['คู่มือ', 'ใบรับรองสอบเทียบ', 'รายงาน PM', 'ใบส่งซ่อม', 'ใบเสร็จ', 'เอกสารคุณภาพ', 'เอกสารอื่น ๆ'];
+var DOC_TYPES = ['คู่มือ', 'ใบรับจดแจ้งนำเข้า อย.', 'ใบรับรองสอบเทียบ', 'รายงาน PM', 'ใบส่งซ่อม', 'ใบเสร็จ', 'เอกสารคุณภาพ', 'เอกสารอื่น ๆ'];
+/* เตือนเอกสารใกล้หมดอายุล่วงหน้ากี่วัน (ตั้งได้ในหน้าตั้งค่า > การแจ้งเตือน) */
+function docSoonDays() { var n = parseInt(S.boot && S.boot.settings && S.boot.settings.docNotifyDays, 10); return isNaN(n) ? 90 : n; }
 /* ประเภทเอกสาร: แก้ไขได้ที่ ตั้งค่า > ประเภท สถานที่ บริษัท และประเภทเอกสาร */
-function docTypes() { var l = S.boot && S.boot.lists && S.boot.lists.doctype; return l && l.length ? l : DOC_TYPES; }
+function docTypes() {
+  var l = S.boot && S.boot.lists && S.boot.lists.doctype;
+  l = l && l.length ? l.slice() : DOC_TYPES.slice();
+  if (l.indexOf('ใบรับจดแจ้งนำเข้า อย.') === -1) l.splice(1, 0, 'ใบรับจดแจ้งนำเข้า อย.');
+  return l;
+}
+/* วันหมดอายุของเอกสาร: tone = none / ok / soon / over */
+function docExp(f) {
+  if (!f || !f.expireDate) return { tone: 'none' };
+  if (f.noRenew === '1') return { tone: 'off', date: f.expireDate };
+  var d = daysTo(f.expireDate);
+  return { tone: d < 0 ? 'over' : d <= docSoonDays() ? 'soon' : 'ok', days: d, date: f.expireDate };
+}
+function docExpText(f) {
+  var x = docExp(f);
+  return x.tone === 'none' ? '' : ' · ใช้ได้ถึง ' + thDate(x.date);
+}
+function docExpPill(f) {
+  var x = docExp(f);
+  if (x.tone === 'off') return '<span class="pill off">ไม่ต้องต่ออายุ</span>';
+  if (x.tone === 'over') return '<span class="pill bad">หมดอายุแล้ว · รอฉบับใหม่</span>';
+  if (x.tone === 'soon') return '<span class="pill warn">' + (x.days === 0 ? 'หมดอายุวันนี้' : 'อีก ' + x.days + ' วัน') + ' · รอฉบับใหม่</span>';
+  return '';
+}
 /* ตัวเลือกให้แตะ: ใช้แทนรายการแนะนำของเบราว์เซอร์ ซึ่งบน iPhone บางตัวไม่แสดง */
 function SUG(id, list) {
   if (!list || !list.length) return '';
@@ -641,6 +666,7 @@ var IC = {
   bell: 'M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5h4',
   list: 'M4 6h16M4 12h16M4 18h10',
   trash: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13',
+  edit: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4',
   shield: 'M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4',
   lock: 'M7 11V8a5 5 0 0 1 10 0v3M5 11h14v9H5z',
   eye: 'M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z',
@@ -1333,12 +1359,32 @@ function docSection(e, compact) {
   var body;
   if (!d.files) body = skeleton(2, 46);
   else {
-    var docs = d.files.filter(function (f) { return f.kind === 'doc'; });
+    var all = d.files.filter(function (f) { return f.kind === 'doc'; });
+    var docs = all.filter(function (f) { return !f.replacedBy; });
+    var prevOf = {};
+    all.forEach(function (f) { if (f.replacedBy) (prevOf[f.replacedBy] = prevOf[f.replacedBy] || []).push(f); });
+    /* ฉบับเก่าทั้งสายของเอกสารฉบับปัจจุบัน เรียงใหม่ไปเก่า */
+    var chain = function (id) { var out = [], q = (prevOf[id] || []).slice(); while (q.length) { var x = q.shift(); out.push(x); q = q.concat(prevOf[x.id] || []); } return out; };
     body = docs.length ? docs.map(function (f) {
+      var old = chain(f.id), x = docExp(f), mng = !compact && can('doc_manage'), acts = [];
+      if (mng && f.expireDate) {
+        acts.push('<button class="link" data-act="renewDoc" data-id="' + esc(f.id) + '">' + ic('upload', 16, 2) + ' ต่ออายุ / ฉบับใหม่</button>');
+        if (x.tone === 'off') acts.push('<button class="link" data-act="undoNoRenew" data-id="' + esc(f.id) + '">ยกเลิก "ไม่ต้องต่ออายุ"</button>');
+        else if (x.tone === 'soon' || x.tone === 'over') acts.push('<button class="link" data-act="noRenew" data-id="' + esc(f.id) + '">ไม่ต้องต่ออายุ</button>');
+      }
+      if (old.length) acts.push('<button class="link" data-act="docHist" data-id="' + esc(f.id) + '" aria-expanded="' + !!UI['dh_' + f.id] + '">ฉบับเก่า ' + old.length + ' ฉบับ</button>');
+      var extra = (x.tone === 'off' && f.noRenewReason ? '<div class="sub" style="font-size:13px;padding:0 0 6px">เหตุผลที่ไม่ต่ออายุ: ' + esc(f.noRenewReason) + '</div>' : '') +
+        (acts.length ? '<div style="display:flex;flex-wrap:wrap;gap:4px 16px;padding:0 0 10px;font-size:14px">' + acts.join('') + '</div>' : '') +
+        (old.length && UI['dh_' + f.id] ? '<div style="margin:0 0 10px;padding:4px 0 4px 12px;border-left:3px solid var(--line, #DCE3EF)">' + old.map(function (o) {
+          return '<div class="row" style="padding:6px 0"><button class="tx" style="border:0;background:none;padding:0;text-align:left" data-act="openDoc" data-id="' + esc(o.id) + '"><b style="font-weight:500">' + esc(o.name) + '</b>' +
+            '<span>ใช้ได้ถึง ' + (o.expireDate ? thDate(o.expireDate) : '—') + ' · ต่ออายุแทนเมื่อ ' + thDate(o.replacedAt || o.uploadedAt) + '</span></button>' +
+            '<button class="btn icon sm" style="border:0;background:none" data-act="openDoc" data-id="' + esc(o.id) + '" aria-label="เปิดดู ' + esc(o.name) + '">' + ic('eye', 20, 1.9) + '</button></div>';
+        }).join('') + '</div>' : '');
       return '<div class="row"><button class="tx" style="border:0;background:none;padding:0;text-align:left" data-act="openDoc" data-id="' + esc(f.id) + '"><b>' + esc(f.name) + '</b>' +
-        '<span>' + esc(f.docType || 'เอกสาร') + ' · ' + thDate(f.uploadedAt) + '</span></button>' +
+        '<span>' + esc(f.docType || 'เอกสาร') + docExpText(f) + '</span>' + (docExpPill(f) ? '<span style="margin-top:4px">' + docExpPill(f) + '</span>' : '') + '</button>' +
         '<button class="btn icon sm" style="border:0;background:none" data-act="openDoc" data-id="' + esc(f.id) + '" aria-label="เปิดดู ' + esc(f.name) + '">' + ic('eye', 22, 1.9) + '</button>' +
-        (!compact && can('delete') ? '<button class="btn icon sm danger" style="border:0;background:none" data-act="delFile" data-id="' + esc(f.id) + '" aria-label="ลบ ' + esc(f.name) + '">' + ic('trash', 20) + '</button>' : '') + '</div>';
+        (!compact && can('doc_manage') ? '<button class="btn icon sm" style="border:0;background:none" data-act="editDoc" data-id="' + esc(f.id) + '" aria-label="แก้ไข ' + esc(f.name) + '">' + ic('edit', 20, 1.9) + '</button>' : '') +
+        (!compact && can('delete') ? '<button class="btn icon sm danger" style="border:0;background:none" data-act="delFile" data-id="' + esc(f.id) + '" aria-label="ลบ ' + esc(f.name) + '">' + ic('trash', 20) + '</button>' : '') + '</div>' + extra;
     }).join('') : '<div class="sub" style="padding:8px 0 12px">ยังไม่มีเอกสาร</div>';
   }
   return '<section class="docbox"><div class="sec-h"><h3>' + ic('doc', 20, 1.9) + 'เอกสารประจำเครื่องมือ</h3>' + add + '</div>' + body + '</section>';
@@ -1562,6 +1608,7 @@ A.delFile = function (el) {
         if (S.work && S.work.wfiles) { S.work.wfiles = S.work.wfiles.filter(function (f) { return f.id !== id; }); lsSet('mems_work', S.work); }
         if (S.detail) S.detail.audit = null;
         render(); toast('ย้ายไปถังขยะแล้ว', 'ok');
+        refreshBoot().then(function (ch) { if (ch) render(); }).catch(function () { /* ข้ามได้ */ });
       }).catch(showErr);
     });
   });
@@ -1574,6 +1621,7 @@ A.addDoc = function () {
     modal('<h2>เพิ่มเอกสาร</h2><div class="fld"><label for="dcType">ประเภทเอกสาร</label><select id="dcType" class="inp">' +
       docTypes().map(function (t) { return '<option>' + esc(t) + '</option>'; }).join('') + '</select></div>' +
       '<div class="fld"><label for="dcFile">ไฟล์ (ไม่เกิน ' + maxMb + ' MB)</label><input id="dcFile" class="inp" type="file" style="padding:11px 14px"></div>' +
+      FLD('dcExp', 'ใช้ได้ถึงวันที่ (ถ้ามี)', INP('dcExp', '', 'date'), 'เช่น ใบรับจดแจ้ง อย. หรือใบรับรองที่มีวันหมดอายุ ระบบจะเตือนก่อนหมด ' + DOC_SOON_DAYS + ' วัน') +
       '<div id="dcErr" class="err" hidden></div>' +
       '<div class="dlg-btns"><button class="btn" data-act="closeModal">ยกเลิก</button><button class="btn primary" id="dcOk">อัปโหลด</button></div>');
     $('#dcOk').onclick = function () {
@@ -1584,15 +1632,115 @@ A.addDoc = function () {
       var rd = new FileReader();
       rd.onerror = function () { err('อ่านไฟล์ไม่สำเร็จ'); };
       rd.onload = function () {
-        uploadWithRetry({ equipId: e.id, kind: 'doc', docType: type, name: f.name, mime: f.type || 'application/octet-stream', dataB64: String(rd.result).split(',')[1] }, 'เพิ่มเอกสาร')
+        var exp = $('#dcExp').value || '';
+        uploadWithRetry({ equipId: e.id, kind: 'doc', docType: type, name: f.name, mime: f.type || 'application/octet-stream', dataB64: String(rd.result).split(',')[1], expireDate: exp }, 'เพิ่มเอกสาร')
           .then(function (r) {
             if (S.detail && S.detail.files) S.detail.files.push(r.file);
             S.docs = null; if (S.detail) S.detail.audit = null;
             repaintDetail(); toast('เพิ่มเอกสารแล้ว', 'ok');
+            if (exp) refreshBoot().catch(function () { /* ข้ามได้ */ });
           }).catch(showErr);
       };
       rd.readAsDataURL(f);
     };
+  });
+};
+A.editDoc = function (el) {
+  var id = el.getAttribute('data-id');
+  var f = S.detail && S.detail.files && S.detail.files.filter(function (x) { return x.id === id; })[0];
+  if (!f) return;
+  withAuth('doc_manage', function () {
+    var types = docTypes(); if (f.docType && types.indexOf(f.docType) === -1) types = [f.docType].concat(types);
+    modal('<h2>แก้ไขข้อมูลเอกสาร</h2>' + FLD('edName', 'ชื่อเอกสาร', INP('edName', f.name)) +
+      FLD('edType', 'ประเภทเอกสาร', SEL('edType', types, f.docType)) +
+      FLD('edExp', 'ใช้ได้ถึงวันที่', INP('edExp', f.expireDate || '', 'date'), 'เว้นว่างถ้าเอกสารนี้ไม่มีวันหมดอายุ') +
+      '<div id="edErr" class="err" hidden></div>' +
+      '<div class="dlg-btns"><button class="btn" data-act="closeModal">ยกเลิก</button><button class="btn primary" id="edOk">บันทึก</button></div>');
+    $('#edOk').onclick = function () {
+      var name = $('#edName').value.trim(), err = $('#edErr');
+      if (!name) { err.hidden = false; err.textContent = 'กรุณาระบุชื่อเอกสาร'; return; }
+      var b = $('#edOk'); b.disabled = true;
+      gs('apiUpdateFile', S.token, id, { name: name, docType: $('#edType').value, expireDate: $('#edExp').value || '' }).then(function (r) {
+        closeModal();
+        if (S.detail && S.detail.files) S.detail.files = S.detail.files.map(function (x) { return x.id === id ? r.file : x; });
+        S.docs = null; if (S.detail) S.detail.audit = null;
+        repaintDetail(); toast('บันทึกแล้ว', 'ok');
+        refreshBoot().then(function (ch) { if (ch && S.view !== 'detail') render(); }).catch(function () { /* ข้ามได้ */ });
+      }).catch(function (e) { b.disabled = false; err.hidden = false; err.textContent = e.message; });
+    };
+  });
+};
+A.docHist = function (el) { var k = 'dh_' + el.getAttribute('data-id'); UI[k] = !UI[k]; repaintDetail(); };
+function sameDocCount(f) {
+  return (S.docs || []).filter(function (d) { return !d.replacedBy && d.name === f.name && d.docType === f.docType && (d.expireDate || '') === (f.expireDate || ''); }).length || 1;
+}
+function afterDocChange() {
+  S.docs = null; if (S.detail) S.detail.audit = null;
+  repaintDetail();
+  refreshBoot().then(function (ch) { if (ch && S.view !== 'detail') render(); }).catch(function () { /* ข้ามได้ */ });
+}
+A.renewDoc = function (el) {
+  var id = el.getAttribute('data-id');
+  var f = S.detail && S.detail.files && S.detail.files.filter(function (x) { return x.id === id; })[0];
+  if (!f) return;
+  withAuth('doc_manage', function () {
+    var maxMb = Math.round(S.boot.cfg.maxUpload / 1048576);
+    var open = function () {
+      var n = sameDocCount(f);
+      modal('<h2>ต่ออายุเอกสาร</h2><div class="note">' + esc(f.name) + '<br>ฉบับปัจจุบันใช้ได้ถึง ' + thDate(f.expireDate) + '</div>' +
+        FLD('rnFile', 'ไฟล์ฉบับใหม่ (ไม่เกิน ' + maxMb + ' MB)', '<input id="rnFile" class="inp" type="file" style="padding:11px 14px">') +
+        FLD('rnExp', 'ฉบับใหม่ใช้ได้ถึงวันที่', INP('rnExp', '', 'date')) +
+        FLD('rnName', 'ชื่อเอกสาร', INP('rnName', f.name)) +
+        (n > 1 ? '<label style="display:flex;gap:10px;align-items:flex-start;margin:4px 0 12px"><input id="rnAll" type="checkbox" checked style="width:20px;height:20px;margin-top:2px"><span>ใช้กับทุกเครื่องที่มีเอกสารนี้ (' + n + ' เครื่อง)</span></label>' : '') +
+        '<div class="sub" style="font-size:13px;margin-bottom:8px">ฉบับเดิมจะย้ายไปอยู่ใน "ฉบับเก่า" เปิดดูย้อนหลังได้</div>' +
+        '<div id="rnErr" class="err" hidden></div>' +
+        '<div class="dlg-btns"><button class="btn" data-act="closeModal">ยกเลิก</button><button class="btn primary" id="rnOk">บันทึกฉบับใหม่</button></div>');
+      $('#rnOk').onclick = function () {
+        var file = $('#rnFile').files[0], exp = $('#rnExp').value, err = function (m) { $('#rnErr').hidden = false; $('#rnErr').textContent = m; };
+        if (!file) return err('กรุณาเลือกไฟล์ฉบับใหม่');
+        if (!exp) return err('กรุณาระบุวันหมดอายุของฉบับใหม่');
+        if (file.size > S.boot.cfg.maxUpload) return err('ไฟล์ใหญ่เกิน ' + maxMb + ' MB');
+        var all = $('#rnAll') ? $('#rnAll').checked : false, name = $('#rnName').value.trim() || f.name;
+        var rd = new FileReader();
+        rd.onerror = function () { err('อ่านไฟล์ไม่สำเร็จ'); };
+        rd.onload = function () {
+          modal('<h2>ต่ออายุเอกสาร</h2><div class="loading-note"><span class="spin"></span>กำลังอัปโหลด กรุณาอย่าปิดหน้านี้...</div>', { lock: true });
+          gs('apiRenewFile', S.token, { fileId: f.id, name: name, mime: file.type || 'application/pdf', dataB64: String(rd.result).split(',')[1], expireDate: exp, all: all }).then(function (r) {
+            closeModal();
+            /* โหลดรายการไฟล์ของเครื่องนี้ใหม่ ให้ฉบับใหม่และฉบับเก่าตรงกับฐานข้อมูล */
+            if (S.detail) gs('apiEquipmentDetail', S.params.id, S.token).then(function (d) { if (S.detail) { S.detail.files = d.files; repaintDetail(); } }).catch(function () { /* ข้ามได้ */ });
+            toast('ต่ออายุแล้ว' + (r.files.length > 1 ? ' ' + r.files.length + ' เครื่อง' : ''), 'ok');
+            afterDocChange();
+          }).catch(function (e2) { closeModal(); showErr(e2); });
+        };
+        rd.readAsDataURL(file);
+      };
+    };
+    if (S.docs) open();
+    else { toast('กำลังเตรียม...'); gs('apiListDocs').then(function (r) { S.docs = r.docs; open(); }).catch(function () { open(); }); }
+  });
+};
+A.noRenew = function (el) {
+  var id = el.getAttribute('data-id');
+  var f = S.detail && S.detail.files && S.detail.files.filter(function (x) { return x.id === id; })[0];
+  if (!f) return;
+  withAuth('doc_manage', function () {
+    askReason('ไม่ต้องต่ออายุ', 'เหตุผล เช่น ปลดระวางเครื่องแล้ว บริษัทเลิกจำหน่าย', '<div class="note">ระบบจะเลิกเตือนเอกสารนี้ (รวมเครื่องอื่นที่มีเอกสารฉบับเดียวกัน) ยกเลิกได้ภายหลัง</div>').then(function (r) {
+      if (!r) return;
+      gs('apiNoRenew', S.token, id, { reason: r.reason, all: true }).then(function (x) {
+        x.files.forEach(function (nf) { if (S.detail && S.detail.files) S.detail.files = S.detail.files.map(function (o) { return o.id === nf.id ? nf : o; }); });
+        toast('ตั้งเป็นไม่ต้องต่ออายุแล้ว', 'ok'); afterDocChange();
+      }).catch(showErr);
+    });
+  });
+};
+A.undoNoRenew = function (el) {
+  var id = el.getAttribute('data-id');
+  withAuth('doc_manage', function () {
+    gs('apiNoRenew', S.token, id, { undo: true, all: true }).then(function (x) {
+      x.files.forEach(function (nf) { if (S.detail && S.detail.files) S.detail.files = S.detail.files.map(function (o) { return o.id === nf.id ? nf : o; }); });
+      toast('กลับมาเตือนตามปกติแล้ว', 'ok'); afterDocChange();
+    }).catch(showErr);
   });
 };
 A.openDoc = function (el) {
@@ -1612,13 +1760,19 @@ V.docs = function () {
   if (!S.docs) body = '<div class="card pad">' + skeleton(4, 58) + '</div>';
   else if (!S.docs.length) body = '<div class="card empty"><b>ยังไม่มีเอกสาร</b>เพิ่มเอกสารได้จากหน้ารายละเอียดของเครื่องมือแต่ละเครื่อง</div>';
   else {
-    var q = (S.docQ || '').trim().toLowerCase();
-    var list = S.docs.filter(function (d) { return !q || [d.name, d.docType, d.equipName, d.equipCode].join(' ').toLowerCase().indexOf(q) !== -1; });
+    var q = (S.docQ || '').trim().toLowerCase(), tab = UI.docTab || 'all';
+    var cur = S.docs.filter(function (d) { return !d.replacedBy; });
+    var cnt = { all: cur.length, soon: 0, over: 0, off: 0 };
+    cur.forEach(function (d) { var t = docExp(d).tone; if (cnt[t] !== undefined) cnt[t]++; });
+    var list = cur.filter(function (d) { return (tab === 'all' || docExp(d).tone === tab) && (!q || [d.name, d.docType, d.equipName, d.equipCode].join(' ').toLowerCase().indexOf(q) !== -1); });
+    if (tab === 'soon' || tab === 'over') list.sort(function (a, b) { return a.expireDate < b.expireDate ? -1 : a.expireDate > b.expireDate ? 1 : 0; });
+    var tabs = seg('docTab', [['all', 'ทั้งหมด', cnt.all], ['soon', 'ใกล้หมดอายุ', cnt.soon], ['over', 'หมดอายุ', cnt.over], ['off', 'ไม่ต้องต่ออายุ', cnt.off]]);
     body = '<div class="card rows">' + (list.length ? list.map(function (d) {
       return '<div class="row"><span class="tile">' + ic('doc', 22, 1.7) + '</span><button class="tx" style="border:0;background:none;padding:0;text-align:left" data-act="openDoc" data-id="' + esc(d.id) + '"><b>' + esc(d.name) + '</b>' +
-        '<span>' + esc(d.equipName) + ' · ' + esc(d.equipCode) + '</span><span>' + esc(d.docType || 'เอกสาร') + ' · ' + thDate(d.uploadedAt) + '</span></button>' +
+        '<span>' + esc(d.equipName) + ' · ' + esc(d.equipCode) + '</span><span>' + esc(d.docType || 'เอกสาร') + docExpText(d) + '</span>' + (docExpPill(d) ? '<span style="margin-top:4px">' + docExpPill(d) + '</span>' : '') + '</button>' +
         '<button class="btn icon sm" style="border:0;background:none" data-act="openDoc" data-id="' + esc(d.id) + '" aria-label="เปิดดู ' + esc(d.name) + '">' + ic('eye', 22, 1.9) + '</button></div>';
-    }).join('') : '<div class="empty">ไม่พบเอกสารที่ตรงกับคำค้นหา</div>') + '</div>';
+    }).join('') : '<div class="empty">' + (tab === 'all' ? 'ไม่พบเอกสารที่ตรงกับคำค้นหา' : 'ไม่มีเอกสารในหมวดนี้') + '</div>') + '</div>';
+    body = '<div style="margin-bottom:12px">' + tabs + '</div>' + body;
   }
   return head({ icon: 'doc', en: 'DOCUMENTS', title: 'เอกสาร' }) +
     '<label class="search">' + ic('search', 20, 2) + '<input id="docQ" type="search" aria-label="ค้นหาเอกสาร" placeholder="ค้นหาเอกสาร..." value="' + esc(S.docQ || '') + '"></label>' +
@@ -1776,13 +1930,35 @@ V.overview = function () {
     '<div style="font-size:12.5px;color:#C9D5EE">ใช้งาน ' + c.act + ' · ปิดชั่วคราว ' + c.pause + ' · รอซ่อม ' + c.rep + ' · ปลดระวาง ' + c.ret + '</div></section>' +
     '<div class="stat-grid">' + stat(c.pmOver, 'PM เกินกำหนด', 'var(--bad)') + stat(c.pmSoon, 'PM ใกล้ครบกำหนด', 'var(--warn)') +
     stat(c.calOver, 'สอบเทียบเกินกำหนด', 'var(--bad)') + stat(c.calSoon, 'สอบเทียบใกล้ครบ', 'var(--warn)') + '</div>' +
-    overviewWork() +
+    overviewWork() + overviewDocs() +
     '<div class="sec-h"><h2>ครบกำหนด PM และสอบเทียบ</h2><span class="sub">' + watch.length + ' รายการ</span></div>' +
     (watch.length ? '<div class="card rows">' + watch.map(function (w) {
       return '<button class="row" data-act="openEq" data-id="' + esc(w.e.id) + '"><span class="tx"><b>' + esc(w.e.name) + '</b><span>' + w.kind + ' · ครบกำหนด ' + thDate(w.x.date) + '</span></span>' +
         '<span class="pill ' + (w.x.tone === 'over' ? 'bad' : 'warn') + '">' + (w.x.days < 0 ? 'เกิน ' + (-w.x.days) + ' วัน' : w.x.days === 0 ? 'วันนี้' : 'อีก ' + w.x.days + ' วัน') + '</span></button>';
     }).join('') + '</div>' : '<div class="card empty"><b>ไม่มีรายการที่ต้องติดตาม</b>ยังไม่มีเครื่องมือที่ใกล้ครบหรือเกินกำหนด</div>');
 };
+
+/* เอกสารที่หมดอายุแล้วหรือใกล้หมดอายุ (เช่น ใบรับจดแจ้ง อย.) */
+function overviewDocs() {
+  var eqs = {}; S.boot.equipment.forEach(function (e) { eqs[e.id] = e; });
+  var list = (S.boot.docAlerts || []).filter(function (f) { var t = docExp(f).tone; return eqs[f.equipId] && (t === 'over' || t === 'soon'); });
+  if (!list.length) return '';
+  /* เอกสารฉบับเดียวกันที่แนบไว้หลายเครื่อง รวมเป็นแถวเดียว */
+  var groups = {}, order = [];
+  list.forEach(function (f) {
+    var k = f.name + '|' + f.expireDate;
+    if (!groups[k]) { groups[k] = { f: f, eqs: [] }; order.push(k); }
+    groups[k].eqs.push(eqs[f.equipId]);
+  });
+  order.sort(function (a, b) { var x = groups[a].f.expireDate, y = groups[b].f.expireDate; return x < y ? -1 : x > y ? 1 : 0; });
+  return '<div class="sec-h"><h2>เอกสารหมดอายุ / ใกล้หมดอายุ</h2><span class="sub">' + order.length + ' รายการ</span></div>' +
+    '<div class="card rows">' + order.map(function (k) {
+      var g = groups[k], f = g.f, first = g.eqs[0];
+      var who = g.eqs.length === 1 ? first.code + ' ' + first.name : g.eqs.map(function (e) { return e.code; }).join(', ');
+      return '<button class="row" data-act="openEq" data-id="' + esc(first.id) + '"><span class="tx"><b>' + esc(f.name.replace(/\.pdf$/i, '')) + '</b><span>' + esc(who) + ' · ใช้ได้ถึง ' + thDate(f.expireDate) + '</span></span>' +
+        (docExp(f).tone === 'over' ? '<span class="pill bad">หมดอายุแล้ว</span>' : docExpPill(f)) + '</button>';
+    }).join('') + '</div>';
+}
 
 V.more = function () {
   var ids = ['pm', 'cal', 'repair', 'docs', 'reports', 'settings'];
@@ -1798,7 +1974,7 @@ V.more = function () {
 V.settings = function () {
   var rows = [
     ['users', 'user', 'ผู้ใช้งานและสิทธิ์', 'กำหนดสิทธิ์รายบุคคล รีเซ็ต PIN', 'user_manage'],
-    ['notify', 'bell', 'การแจ้งเตือนและค่ากลาง', 'PM ' + (S.boot.settings.pmNotifyDays || 30) + ' วัน · สอบเทียบ ' + (S.boot.settings.calNotifyDays || 30) + ' วัน', 'settings_manage'],
+    ['notify', 'bell', 'การแจ้งเตือนและค่ากลาง', 'PM ' + (S.boot.settings.pmNotifyDays || 30) + ' วัน · สอบเทียบ ' + (S.boot.settings.calNotifyDays || 30) + ' วัน · เอกสาร ' + docSoonDays() + ' วัน', 'settings_manage'],
     ['fr', 'report', 'แบบฟอร์มประวัติเครื่องมือ (FR)', 'รหัสแบบฟอร์ม ' + frSet('formCode') + ' · เริ่มใช้ ' + frSet('formStart'), 'settings_manage'],
     ['lists', 'list', 'วัตถุประสงค์ สถานที่ บริษัท และรายชื่อเจ้าหน้าที่', 'รายการตัวเลือกและรายชื่อที่ใช้ในแบบฟอร์ม', 'settings_manage'],
     ['trash', 'trash', 'ถังขยะ', 'กู้คืนรายการที่ลบได้ ไม่ลบถาวรอัตโนมัติ', 'restore'],
@@ -1825,11 +2001,12 @@ function openNotify() {
   modal('<h2>การแจ้งเตือนและค่ากลาง</h2>' +
     '<div class="fld"><label for="nPm">แจ้งเตือนก่อนครบกำหนด PM (วัน)</label><input id="nPm" class="inp" type="number" inputmode="numeric" min="0" max="999" value="' + esc(s.pmNotifyDays || 30) + '"></div>' +
     '<div class="fld"><label for="nCal">แจ้งเตือนก่อนครบกำหนดสอบเทียบ (วัน)</label><input id="nCal" class="inp" type="number" inputmode="numeric" min="0" max="999" value="' + esc(s.calNotifyDays || 30) + '"></div>' +
+    '<div class="fld"><label for="nDoc">แจ้งเตือนก่อนเอกสารหมดอายุ เช่น ใบ อย. (วัน)</label><input id="nDoc" class="inp" type="number" inputmode="numeric" min="0" max="999" value="' + esc(s.docNotifyDays || 90) + '"></div>' +
     '<div class="fld"><label for="nApt">แจ้งเตือนก่อนวันนัดหมาย PM (วัน)</label><input id="nApt" class="inp" type="number" inputmode="numeric" min="0" max="999" value="' + esc(s.apptNotifyDays || 7) + '"></div>' +
     '<div class="fld"><label for="nOwn">หน่วยงานเจ้าของเครื่องมือ (ค่าตั้งต้นในแบบฟอร์ม)</label><input id="nOwn" class="inp" value="' + esc(s.ownerDept || '') + '"></div>' +
     '<div class="dlg-btns"><button class="btn" data-act="closeModal">ยกเลิก</button><button class="btn primary" id="nOk">บันทึก</button></div>');
   $('#nOk').onclick = function () {
-    var o = { pmNotifyDays: $('#nPm').value || '30', calNotifyDays: $('#nCal').value || '30', apptNotifyDays: $('#nApt').value || '7', ownerDept: $('#nOwn').value };
+    var o = { pmNotifyDays: $('#nPm').value || '30', calNotifyDays: $('#nCal').value || '30', apptNotifyDays: $('#nApt').value || '7', docNotifyDays: $('#nDoc').value || '90', ownerDept: $('#nOwn').value };
     var un = busy($('#nOk'));
     gs('apiSaveSettings', S.token, o).then(function () {
       Object.keys(o).forEach(function (k) { S.boot.settings[k] = String(o[k]); });
